@@ -29,6 +29,9 @@
   panel.append(label, time);
   shadow.append(panel);
   let busy = false;
+  let snapshot;
+  let displayTimer;
+  let displayEpoch = 0;
   let position = { x: 18, y: 84 };
   let drag;
 
@@ -86,26 +89,64 @@
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   }
 
+  function stopClock() {
+    snapshot = undefined;
+    clearTimeout(displayTimer);
+  }
+
+  function pauseClock() {
+    displayEpoch++;
+    stopClock();
+  }
+
+  function paintClock() {
+    clearTimeout(displayTimer);
+    if (!snapshot || document.visibilityState !== 'visible') return;
+    const { study, remainingMs, displayClock } = snapshot;
+    const now = Date.now();
+    const budget = study ? study.plannedMs - study.usedMs : remainingMs;
+    // This estimate only paints the overlay; the worker owns accounting and the decision to block.
+    const projected = displayClock
+      ? Math.min(budget, Math.max(0, Math.min(now, displayClock.validUntil) - displayClock.sampledAt))
+      : 0;
+    const value = study ? study.usedMs + projected : remainingMs - projected;
+    const text = study
+      ? `${clock(value, Math.floor)} / ${study.plannedMs / 60000} 分钟`
+      : clock(value, Math.ceil);
+    if (text !== time.textContent) {
+      time.textContent = text;
+      place();
+    }
+    if (displayClock) {
+      const untilNextSecond = study ? 1000 - value % 1000 : value % 1000 || 1000;
+      const wait = Math.min(untilNextSecond, budget - projected, displayClock.validUntil - now);
+      if (wait > 0) displayTimer = setTimeout(paintClock, wait);
+    }
+  }
+
   async function render() {
     if (busy || document.visibilityState !== 'visible') return;
     busy = true;
+    const epoch = displayEpoch;
     try {
       const { state } = await chrome.runtime.sendMessage({ type: 'usage-heartbeat' });
+      if (epoch !== displayEpoch) return;
       if (!state?.domain || state.reason) {
+        stopClock();
         host.remove();
         return;
       }
-      if (state.study) {
-        label.textContent = '学习 · 已用 / 计划';
-        time.textContent = `${clock(state.study.usedMs, Math.floor)} / ${state.study.plannedMs / 60000} 分钟`;
-      } else {
-        label.textContent = '娱乐剩余';
-        time.textContent = clock(state.remainingMs, Math.ceil);
-      }
+      snapshot = state;
+      const mode = state.study ? '学习 · 已用 / 计划' : '娱乐剩余';
+      if (label.textContent !== mode) label.textContent = mode;
+      paintClock();
       if (!host.isConnected) document.documentElement.append(host);
       place();
     } catch {
-      host.remove();
+      if (epoch === displayEpoch) {
+        stopClock();
+        host.remove();
+      }
       if (!chrome.runtime?.id) clearInterval(timer);
     } finally {
       busy = false;
@@ -113,7 +154,12 @@
   }
 
   const timer = setInterval(render, 1000);
-  document.addEventListener('visibilitychange', render);
+  document.addEventListener('visibilitychange', () => {
+    pauseClock();
+    render();
+  });
+  window.addEventListener('blur', pauseClock);
+  window.addEventListener('focus', render);
   chrome.storage.local.get(positionKey).then((stored) => {
     const saved = stored[positionKey];
     if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y) && !host.isConnected) position = saved;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULTS, isBlockedNow, nextBoundaryAt } from '../config.js';
-import { dayKey, MINUTE_MS } from '../usage.js';
+import { dayKey, MAX_HEARTBEAT_GAP_MS, MINUTE_MS } from '../usage.js';
 
 const BLOCKED_PAGE = 'chrome-extension://test-extension/blocked.html';
 const POPUP_PAGE = 'chrome-extension://test-extension/popup.html';
@@ -430,11 +430,15 @@ test('study accumulates in the focused site only and resumes after reference bro
     assert.equal((await state.popup('study-add', 30)).ok, true);
     await state.heartbeat();
     state.now += 1000;
-    assert.equal((await state.heartbeat()).state.study.usedMs, 1000);
+    const { state: active } = await state.heartbeat();
+    assert.equal(active.study.usedMs, 1000);
+    assert.deepEqual(active.displayClock, {
+      sampledAt: state.now, validUntil: state.now + MAX_HEARTBEAT_GAP_MS,
+    });
     state.tabs.get(1).active = false;
     await state.chrome.tabs.onActivated.emit({ tabId: 2 });
     state.now += 8 * MINUTE_MS;
-    await state.heartbeat();
+    assert.equal((await state.heartbeat()).state.displayClock, undefined);
     state.tabs.get(1).active = true;
     await state.chrome.tabs.onActivated.emit({ tabId: 1 });
     assert.equal((await state.heartbeat()).state.study.usedMs, 1000);
@@ -443,7 +447,9 @@ test('study accumulates in the focused site only and resumes after reference bro
     assert.equal((await state.heartbeat()).state.study.usedMs, 2000, 'reading without input counts');
     state.idle = 'locked';
     state.now += 1000;
-    assert.equal((await state.heartbeat()).state.study.usedMs, 2000);
+    const { state: locked } = await state.heartbeat();
+    assert.equal(locked.study.usedMs, 2000);
+    assert.equal(locked.displayClock, undefined);
     state.idle = 'active';
     state.now += 1000;
     assert.equal((await state.heartbeat()).state.study.usedMs, 2000);
@@ -476,6 +482,7 @@ test('study deadline pauses both clocks, extends the same session, and restores 
     const { state: stopped } = await state.heartbeat();
     assert.equal(stopped.reason, 'study');
     assert.equal(stopped.study.usedMs, 30 * MINUTE_MS);
+    assert.equal(stopped.displayClock, undefined);
     assert.equal(state.tabs.get(1).url, `${BLOCKED_PAGE}?restore=back#${XHS}`);
     state.now += 15 * MINUTE_MS;
     const { state: waiting } = await state.blocked();

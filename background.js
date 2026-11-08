@@ -1,6 +1,7 @@
 import { getConfig, getOriginalUrl, isBlockedNow, hostMatches, nextBoundaryAt } from './config.js';
 import {
-  USAGE_KEY, accountForeground, applyUsageAction, blockedDomains, nextMidnight, siteForHost, siteState,
+  MAX_HEARTBEAT_GAP_MS, USAGE_KEY, accountForeground, applyUsageAction, blockedDomains,
+  nextMidnight, siteForHost, siteState,
 } from './usage.js';
 
 const ALARM_NAME = 'morning-protection-tick';
@@ -217,7 +218,9 @@ async function heartbeat(sender, config, usage) {
   }
   const state = siteState(config, usage, host, now);
   if (state.reason) await syncState(config);
-  return state;
+  return epoch === focusEpoch && !state.reason
+    ? { ...state, displayClock: { sampledAt: now, validUntil: now + MAX_HEARTBEAT_GAP_MS } }
+    : state;
 }
 
 async function usageMessage(message, sender) {

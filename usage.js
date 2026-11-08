@@ -2,7 +2,7 @@ import { hostMatches, isBlockedNow, nextBoundaryAt } from './config.js';
 
 export const MINUTE_MS = 60_000;
 export const USAGE_KEY = 'siteUsage';
-const MAX_HEARTBEAT_GAP_MS = 3_500;
+export const MAX_HEARTBEAT_GAP_MS = 3_500;
 
 export function dayKey(now) {
   const date = new Date(now);
