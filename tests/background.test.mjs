@@ -357,7 +357,8 @@ test('a same-document post URL change keeps leisure and study counting from the 
     const tick = () => state.send({ type: 'usage-heartbeat' }, sender);
     const changePage = async (url) => {
       state.tabs.get(1).url = url;
-      await state.chrome.tabs.onUpdated.emit(1, { url });
+      await state.chrome.tabs.onUpdated.emit(1, { url, status: 'loading' });
+      await state.chrome.tabs.onUpdated.emit(1, { status: 'complete' });
     };
 
     await tick();
@@ -374,6 +375,24 @@ test('a same-document post URL change keeps leisure and study counting from the 
     const { state: afterBack } = await tick();
     assert.equal(afterBack.study.usedMs, 2000);
     assert.equal(afterBack.usedMs, 1000);
+  } finally { globalThis.Date = RealDate; }
+});
+
+test('a new document on the same origin starts a fresh heartbeat baseline', async () => {
+  try {
+    const state = await startBackground({ config: limitConfig, tabs: [siteTab] });
+    const tick = (documentId) => state.send({ type: 'usage-heartbeat' }, {
+      url: XHS, tab: { id: 1 }, frameId: 0, documentId, documentLifecycle: 'active',
+    });
+    await tick('old-page');
+    state.now += 1000;
+    assert.equal((await tick('old-page')).state.usedMs, 1000);
+    await state.chrome.tabs.onUpdated.emit(1, { status: 'loading' });
+    await state.chrome.tabs.onUpdated.emit(1, { status: 'complete' });
+    state.now += 2000;
+    assert.equal((await tick('new-page')).state.usedMs, 1000);
+    state.now += 1000;
+    assert.equal((await tick('new-page')).state.usedMs, 2000);
   } finally { globalThis.Date = RealDate; }
 });
 

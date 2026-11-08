@@ -277,8 +277,12 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changes) => {
-  if (foreground?.tabId === tabId && (changes.status === 'loading'
-    || (changes.url && webUrl(changes.url)?.origin !== foreground.origin))) clearForeground();
+  if (foreground?.tabId === tabId) {
+    const changedOrigin = changes.url && webUrl(changes.url)?.origin !== foreground.origin;
+    // Chrome reports loading for same-document history changes too; the next heartbeat checks the document ID.
+    const unidentifiedLoad = changes.status === 'loading' && !foreground.documentId;
+    if (changedOrigin || unidentifiedLoad) clearForeground();
+  }
   if ((changes.url && !getBlockedPage(changes.url)) || changes.status === 'complete') {
     restoringTabs.delete(tabId);
   }
