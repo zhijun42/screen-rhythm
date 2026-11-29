@@ -99,9 +99,16 @@
       </fieldset>
 
       <fieldset>
-        <legend>屏蔽网站</legend>
+        <legend>定时屏蔽网站</legend>
         <textarea id="domains" spellcheck="false"></textarea>
         <p class="hint">一行一个域名，子域名自动包含（xiaohongshu.com 会同时覆盖 www 和 app 等子域）。</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>全天屏蔽网站</legend>
+        <label for="alwaysBlockedDomains">全天限制访问的域名</label>
+        <textarea id="alwaysBlockedDomains" spellcheck="false"></textarea>
+        <p class="hint">一行一个域名，包含所有子域；全天生效，不受定时屏蔽开关影响。留空则关闭全天屏蔽。</p>
       </fieldset>
 
       <fieldset>

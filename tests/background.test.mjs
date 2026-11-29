@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULTS, isBlockedNow, nextBoundaryAt } from '../config.js';
+import { DEFAULTS, getConfig, hostMatches, isBlockedNow, nextBoundaryAt } from '../config.js';
 import { dayKey, MAX_HEARTBEAT_GAP_MS, MINUTE_MS } from '../usage.js';
 
 const BLOCKED_PAGE = 'chrome-extension://test-extension/blocked.html';
@@ -68,7 +68,8 @@ async function startBackground({ now = '2026-10-15T10:30:00', config = {}, tabs 
         const tab = state.tabs.get(id);
         state.calls.push(['back', id]);
         if (!tab.previousUrl) throw new Error('Cannot go back');
-        assert.equal(state.rules.length, 0, 'Rules must be removed before restoration');
+        assert.ok(state.rules.every(({ condition }) => !hostMatches(new URL(tab.previousUrl).hostname,
+          condition.requestDomains)), 'The destination must be allowed before restoration');
         if (state.deferBack) {
           tab.pendingUrl = tab.previousUrl;
           return;
@@ -174,7 +175,7 @@ test('blocking open tabs keeps their full URL and browser-back restoration mode'
     ] });
     assert.equal(state.tabs.get(1).url, `${BLOCKED_PAGE}?restore=back#${original}`);
     assert.equal(state.tabs.get(2).url, 'https://example.com/');
-    assert.equal(state.rules.length, DEFAULTS.domains.length);
+    assert.equal(state.rules.length, DEFAULTS.alwaysBlockedDomains.length + DEFAULTS.domains.length);
     assert.equal(state.rules[0].action.redirect.regexSubstitution, `${BLOCKED_PAGE}#\\0`);
     assert.equal(state.alarms.get('morning-protection-boundary').when, new RealDate('2026-10-15T10:30:00').getTime());
   } finally { globalThis.Date = RealDate; }
@@ -199,7 +200,7 @@ test('unlock restores multiple old and new pages while preserving unrelated tabs
     assert.equal(state.tabs.get(5).url, 'chrome-extension://other-extension/blocked.html');
     assert.equal(state.tabs.get(1).active, true);
     assert.equal(state.tabs.get(1).pinned, true);
-    assert.deepEqual(state.calls.slice(0, 4), [['rules', 0], ['back', 1], ['back', 2], ['update', 3, third]]);
+    assert.deepEqual(state.calls.slice(0, 4), [['rules', DEFAULTS.alwaysBlockedDomains.length], ['back', 1], ['back', 2], ['update', 3, third]]);
   } finally { globalThis.Date = RealDate; }
 });
 
@@ -208,7 +209,7 @@ test('a duplicated page without history restores through its saved URL', async (
     const original = 'https://www.xiaohongshu.com/explore/copied';
     const state = await startBackground({ tabs: [{ id: 1, url: `${BLOCKED_PAGE}?restore=back#${original}` }] });
     assert.equal(state.tabs.get(1).url, original);
-    assert.deepEqual(state.calls, [['rules', 0], ['back', 1], ['update', 1, original]]);
+    assert.deepEqual(state.calls, [['rules', DEFAULTS.alwaysBlockedDomains.length], ['back', 1], ['update', 1, original]]);
   } finally { globalThis.Date = RealDate; }
 });
 
@@ -569,7 +570,8 @@ test('morning unlock restores other sites but leaves an exhausted site blocked',
     await state.flush(expected);
     assert.equal((await state.blocked()).state.reason, 'leisure');
     assert.equal(state.tabs.get(2).url, 'https://www.douban.com/book/123');
-    assert.deepEqual(state.rules.map((rule) => rule.condition.requestDomains), [[domain]]);
+    assert.deepEqual(state.rules.map((rule) => rule.condition.requestDomains),
+      [...DEFAULTS.alwaysBlockedDomains.map((domain) => [domain]), [domain]]);
   } finally { globalThis.Date = RealDate; }
 });
 
@@ -586,5 +588,77 @@ test('midnight drops prior leisure and extra time while a current study session 
     assert.equal(resumed.extraMs, 0);
     assert.equal((await state.popup('study-finish')).ok, true);
     assert.equal((await state.heartbeat()).state.remainingMs, 40 * MINUTE_MS);
+  } finally { globalThis.Date = RealDate; }
+});
+
+test('all-day blocking covers Bilibili and Hupu subdomains with the schedule disabled at any hour', async () => {
+  try {
+    const urls = ['https://bilibili.com/video/BVtest?p=2#comments', 'https://www.bilibili.com/',
+      'https://live.bilibili.com/123', 'http://hupu.com/', 'https://bbs.hupu.com/123'];
+    const unrelated = ['https://notbilibili.com/', 'https://bilibili.com.example.org/'];
+    for (const hour of ['00:00:00', '12:00:00', '23:59:59']) {
+      const state = await startBackground({ now: `2026-10-15T${hour}`,
+        config: { enabled: false, leisureLimits: { 'bilibili.com': 40, 'hupu.com': 40 } },
+        tabs: [...urls, ...unrelated].map((url, id) => ({ id: id + 1, url })),
+      });
+      urls.forEach((url, index) => assert.equal(state.tabs.get(index + 1).url,
+        `${BLOCKED_PAGE}?restore=back#${url}`));
+      unrelated.forEach((url, index) => assert.equal(state.tabs.get(urls.length + index + 1).url, url));
+      assert.deepEqual(state.rules.map(({ condition }) => condition.requestDomains), [['bilibili.com'], ['hupu.com']]);
+      state.rules.forEach(({ condition }) => assert.deepEqual(condition.resourceTypes, ['main_frame', 'sub_frame']));
+      assert.equal((await state.blocked()).state.reason, 'always');
+      assert.equal((await state.blocked('leisure-add', 20)).ok, false);
+      for (const domain of DEFAULTS.alwaysBlockedDomains) {
+        for (const action of ['study-add', 'study-finish']) {
+          const result = await state.send({ type: 'usage-action', domain, action, minutes: 20 }, { url: POPUP_PAGE });
+          assert.equal(result.ok, false);
+          assert.match(result.error, /全天屏蔽/);
+        }
+      }
+    }
+  } finally { globalThis.Date = RealDate; }
+});
+
+test('existing settings acquire all-day defaults while an explicitly empty list stays empty', async () => {
+  try {
+    const state = await startBackground({ config: { alwaysBlockedDomains: undefined, enabled: false,
+      domains: ['example.org'], blockStart: '21:00', blockEnd: '09:00' } });
+    const config = await getConfig();
+    assert.deepEqual(config.alwaysBlockedDomains, ['bilibili.com', 'hupu.com']);
+    assert.deepEqual(config.domains, ['example.org']);
+    assert.equal(config.blockStart, '21:00');
+    assert.equal(config.blockEnd, '09:00');
+    assert.equal(config.enabled, false);
+    state.config.alwaysBlockedDomains = [];
+    assert.deepEqual((await getConfig()).alwaysBlockedDomains, []);
+  } finally { globalThis.Date = RealDate; }
+});
+
+test('schedule unlock and startup preserve all-day blocks until their domains are removed', async () => {
+  try {
+    const urls = ['https://www.bilibili.com/video/BVtest', 'https://bbs.hupu.com/123', XHS];
+    const state = await startBackground({ now: '2026-10-15T10:29:59',
+      tabs: urls.map((url, id) => ({ id: id + 1, url })) });
+    assert.deepEqual(state.rules.find(({ condition }) => condition.requestDomains.includes('xiaohongshu.com'))
+      .condition.resourceTypes, ['main_frame']);
+    assert.equal((await state.blocked()).state.reason, 'always');
+    state.now += 1000;
+    await state.chrome.alarms.onAlarm.emit({ name: 'morning-protection-boundary' });
+    await state.flush(2);
+    assert.equal(state.tabs.get(3).url, XHS);
+    await state.chrome.runtime.onStartup.emit();
+    await state.flush(3);
+    assert.equal(state.tabs.get(1).url, `${BLOCKED_PAGE}?restore=back#${urls[0]}`);
+    assert.equal(state.tabs.get(2).url, `${BLOCKED_PAGE}?restore=back#${urls[1]}`);
+    state.config.alwaysBlockedDomains = ['hupu.com'];
+    await state.chrome.storage.onChanged.emit({ alwaysBlockedDomains: {} }, 'sync');
+    await state.flush(4);
+    assert.equal(state.tabs.get(1).url, urls[0]);
+    assert.equal(state.tabs.get(2).url, `${BLOCKED_PAGE}?restore=back#${urls[1]}`);
+    state.config.alwaysBlockedDomains = [];
+    await state.chrome.storage.onChanged.emit({ alwaysBlockedDomains: {} }, 'sync');
+    await state.flush(5);
+    assert.equal(state.tabs.get(2).url, urls[1]);
+    assert.deepEqual(state.rules, []);
   } finally { globalThis.Date = RealDate; }
 });

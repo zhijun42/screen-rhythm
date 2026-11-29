@@ -6,6 +6,7 @@ const fields = {
   blockStart: document.getElementById('blockStart'),
   blockEnd: document.getElementById('blockEnd'),
   domains: document.getElementById('domains'),
+  alwaysBlockedDomains: document.getElementById('alwaysBlockedDomains'),
   leisureLimits: document.getElementById('leisureLimits'),
   enabled: document.getElementById('enabled'),
 };
@@ -32,6 +33,7 @@ async function load() {
   fields.blockStart.value = config.blockStart;
   fields.blockEnd.value = config.blockEnd;
   fields.domains.value = config.domains.join('\n');
+  fields.alwaysBlockedDomains.value = config.alwaysBlockedDomains.join('\n');
   fields.leisureLimits.value = Object.entries(config.leisureLimits)
     .map(([domain, minutes]) => `${domain} ${minutes}`).join('\n');
   fields.enabled.checked = config.enabled;
@@ -58,6 +60,7 @@ document.getElementById('save').addEventListener('click', async () => {
       blockStart: toMinutes(fields.blockStart.value) === null ? DEFAULTS.blockStart : fields.blockStart.value,
       blockEnd: toMinutes(fields.blockEnd.value) === null ? DEFAULTS.blockEnd : fields.blockEnd.value,
       domains: normalizeDomains(fields.domains.value),
+      alwaysBlockedDomains: normalizeDomains(fields.alwaysBlockedDomains.value),
       leisureLimits: parseLimits(fields.leisureLimits.value),
       enabled: fields.enabled.checked,
     };

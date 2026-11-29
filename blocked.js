@@ -24,7 +24,6 @@ function clearStatusError() {
 function showActions(reason) {
   byId('leisure-actions').hidden = reason !== 'leisure';
   byId('study-actions').hidden = reason !== 'study';
-  byId('options').hidden = reason !== 'schedule';
 }
 
 function renderSchedule(config, now) {
@@ -54,6 +53,17 @@ async function render() {
   const now = new Date();
   const originalUrl = getOriginalUrl(new URL(location.href));
   const host = originalUrl ? new URL(originalUrl).hostname : null;
+  if (host && hostMatches(host, config.alwaysBlockedDomains)) {
+    showingSchedule = false;
+    showActions('always');
+    setText('title', '此网站已全天屏蔽');
+    setText('subtitle', '请仔细思考一下你正在做什么事情。');
+    setText('countdown', '24 小时');
+    setText('unlock-hint', '全天生效，没有定时解锁或续时。');
+    setText('window', '');
+    clearStatusError();
+    return;
+  }
   // Scheduled unlock time comes from settings; it must work even if the usage worker is unavailable.
   if (isBlockedNow(config, now) && (!host || hostMatches(host, config.domains))) {
     showingSchedule = true;
@@ -73,7 +83,7 @@ async function render() {
   reading = true;
   try {
     const state = await usageRequest('status');
-    if (acting || showingSchedule || state.reason === 'schedule') return;
+    if (acting || showingSchedule || ['schedule', 'always'].includes(state.reason)) return;
     const { reason } = state;
     showActions(reason);
     clearStatusError();
@@ -119,7 +129,6 @@ async function act(action, minutes) {
   }
 }
 
-byId('options').addEventListener('click', () => chrome.runtime.openOptionsPage());
 byId('leave').addEventListener('click', () => act('leave'));
 byId('study-finish').addEventListener('click', () => act('study-finish'));
 byId('study-form').addEventListener('submit', (event) => {
