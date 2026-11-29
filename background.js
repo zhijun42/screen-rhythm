@@ -40,7 +40,7 @@ async function getLedger() {
   return ledger;
 }
 
-async function replaceRules(domains) {
+async function replaceRules(domains, alwaysBlockedDomains) {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
   const addRules = domains.map((domain, index) => ({
         id: RULE_ID_BASE + index,
@@ -53,7 +53,7 @@ async function replaceRules(domains) {
         condition: {
           requestDomains: [domain],
           regexFilter: '^https?://.*',
-          resourceTypes: ['main_frame'],
+          resourceTypes: hostMatches(domain, alwaysBlockedDomains) ? ['main_frame', 'sub_frame'] : ['main_frame'],
         },
       }));
   await chrome.declarativeNetRequest.updateDynamicRules({
@@ -156,7 +156,7 @@ async function syncState(config) {
   const scheduleActive = isBlockedNow(config, new Date(now));
   await scheduleBoundary(config, now);
   // Apply both restrictions before restoring tabs, so lifting one cannot bypass the other.
-  await replaceRules(domains);
+  await replaceRules(domains, config.alwaysBlockedDomains);
   await syncOverlay(config);
   if (domains.length) await redirectOpenTabs(domains);
   await restoreOpenTabs(domains, scheduleActive);

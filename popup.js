@@ -14,19 +14,22 @@ function showStudyForm(show) {
 function render(state) {
   const studying = Boolean(state.study);
   const schedule = state.reason === 'schedule';
-  byId('mode').textContent = schedule ? '定时屏蔽中'
+  const always = state.reason === 'always';
+  const restricted = schedule || always;
+  byId('mode').textContent = always ? '全天屏蔽中' : schedule ? '定时屏蔽中'
     : studying ? (state.reason === 'study' ? '学习时间已到' : '学习 · 已用 / 计划')
       : '娱乐剩余';
-  byId('time').textContent = schedule ? ''
+  byId('time').textContent = restricted ? ''
     : studying ? `${clock(state.study.usedMs)} / ${minutesText(state.study.plannedMs)}`
       : clock(state.remainingMs, Math.ceil);
-  byId('detail').textContent = schedule ? '定时屏蔽结束后才能开启学习或续时。'
+  byId('detail').textContent = always ? '全天屏蔽的网站不能开启学习或续时。'
+    : schedule ? '定时屏蔽结束后才能开启学习或续时。'
     : `今天已娱乐 ${minutesText(state.usedMs)} · 基础额度 ${state.limitMinutes} 分钟`;
-  byId('study-open').hidden = schedule;
-  if (schedule) showStudyForm(false);
+  byId('study-open').hidden = restricted;
+  if (restricted) showStudyForm(false);
   byId('study-open').textContent = studying ? '延长学习' : '开启学习';
   byId('study-add').textContent = studying ? '增加时长' : '开始学习';
-  byId('study-finish').hidden = !studying || schedule;
+  byId('study-finish').hidden = !studying || restricted;
 }
 
 async function refresh() {

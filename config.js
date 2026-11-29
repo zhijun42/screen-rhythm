@@ -3,6 +3,7 @@ export const DEFAULTS = {
   blockStart: '22:00',
   blockEnd: '10:30',
   domains: ['xiaohongshu.com', 'amap.com', 'douban.com'],
+  alwaysBlockedDomains: ['bilibili.com', 'hupu.com'],
   leisureLimits: { 'xiaohongshu.com': 40 },
 };
 
@@ -12,6 +13,7 @@ export async function getConfig() {
     ...DEFAULTS,
     ...stored,
     domains: normalizeDomains(stored.domains),
+    alwaysBlockedDomains: normalizeDomains(stored.alwaysBlockedDomains ?? DEFAULTS.alwaysBlockedDomains),
     leisureLimits: normalizeLeisureLimits(stored.leisureLimits ?? DEFAULTS.leisureLimits),
   };
 }

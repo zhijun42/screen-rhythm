@@ -32,7 +32,8 @@ export function siteState(config, ledger, host, now) {
     ? Math.max(0, config.leisureLimits[domain] * MINUTE_MS + entry.extraMs - entry.usedMs)
     : null;
   let reason = null;
-  if (isBlockedNow(config, new Date(now)) && hostMatches(host, config.domains)) reason = 'schedule';
+  if (hostMatches(host, config.alwaysBlockedDomains ?? [])) reason = 'always';
+  else if (isBlockedNow(config, new Date(now)) && hostMatches(host, config.domains)) reason = 'schedule';
   else if (entry?.study && entry.study.usedMs >= entry.study.plannedMs) reason = 'study';
   else if (entry && !entry.study && remainingMs === 0) reason = 'leisure';
   return {
@@ -43,7 +44,8 @@ export function siteState(config, ledger, host, now) {
 }
 
 export function blockedDomains(config, ledger, now) {
-  const domains = isBlockedNow(config, new Date(now)) ? [...config.domains] : [];
+  const domains = [...(config.alwaysBlockedDomains ?? [])];
+  if (isBlockedNow(config, new Date(now))) domains.push(...config.domains);
   for (const domain of Object.keys(config.leisureLimits)) {
     if (siteState(config, ledger, domain, now).reason) domains.push(domain);
   }
@@ -79,6 +81,7 @@ export function accountForeground(config, ledger, host, from, to) {
 
 export function applyUsageAction(config, ledger, host, { action, minutes }, now) {
   const state = siteState(config, ledger, host, now);
+  if (state.reason === 'always') return '此网站已全天屏蔽，不能开启学习或续时。';
   if (!state.domain) return '此网站没有设置娱乐额度。';
   if (state.reason === 'schedule') return '定时屏蔽期间不能开启学习或续时。';
   const entry = entryFor(ledger, state.domain, now);

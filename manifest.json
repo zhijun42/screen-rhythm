@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Morning Protection",
-  "version": "1.1.0",
-  "description": "定时屏蔽网站，按网站分别计算学习和娱乐时间，到点停下来再做选择。",
+  "version": "1.2.0",
+  "description": "支持定时与全天屏蔽网站，按网站分别计算学习和娱乐时间，到点停下来再做选择。",
   "permissions": [
     "declarativeNetRequest",
     "alarms",
