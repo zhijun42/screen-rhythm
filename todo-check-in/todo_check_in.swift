@@ -14,10 +14,58 @@ struct DailyReminder: Codable {
 }
 
 final class ProgressEditor: NSTextView {
+    private let inputFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
 
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { false }
+
+    func makeScrollView() -> NSScrollView {
+        let inset = NSSize(width: 5, height: 10)
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: inputFont))
+        let size = NSSize(width: 320, height: 2 * lineHeight + 2 * inset.height)
+        let maximumHeight = CGFloat.greatestFiniteMagnitude
+
+        isRichText = false
+        font = inputFont
+        textContainerInset = inset
+        isVerticallyResizable = true
+        isHorizontallyResizable = false
+        autoresizingMask = [.width]
+        frame.size = size
+        minSize = NSSize(width: 0, height: size.height)
+        maxSize = NSSize(width: size.width, height: maximumHeight)
+        textContainer?.size = NSSize(width: size.width - 2 * inset.width, height: maximumHeight)
+        textContainer?.widthTracksTextView = true
+        textContainer?.heightTracksTextView = false
+        setAccessibilityLabel("今天的 Todo 进度")
+
+        let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
+        scrollView.documentView = self
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.wantsLayer = true
+        scrollView.layer?.cornerRadius = 6
+        scrollView.layer?.masksToBounds = true
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            scrollView.widthAnchor.constraint(equalToConstant: size.width),
+            scrollView.heightAnchor.constraint(equalToConstant: size.height),
+        ])
+        return scrollView
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, let textContainer else { return }
+        let origin = NSPoint(x: textContainerOrigin.x + textContainer.lineFragmentPadding,
+                             y: textContainerOrigin.y)
+        ("我今天完成了健身的任务" as NSString).draw(at: origin, withAttributes: [
+            .font: inputFont,
+            .foregroundColor: NSColor.placeholderTextColor,
+        ])
+    }
 }
 
 final class ConfirmationButton: NSButton {
@@ -25,14 +73,13 @@ final class ConfirmationButton: NSButton {
 }
 
 final class ReminderWindow: NSWindow {
-    let progressField = NSTextField()
     let progressEditor = ProgressEditor()
     let confirmationButton = ConfirmationButton(title: "确认", target: nil, action: nil)
 
     override var canBecomeKey: Bool { true }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private let preview = CommandLine.arguments.contains("--preview")
     private let preferences = UserDefaults(suiteName: "com.zhijun.todo_check_in") ?? .standard
     private let reminderKey = "dailyReminder"
@@ -153,24 +200,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         window.backgroundColor = NSColor(calibratedRed: 0.11, green: 0.08, blue: 0.06, alpha: 1)
         window.hasShadow = false
-        window.delegate = self
 
         let title = NSTextField(wrappingLabelWithString: "今天的 Todo 进度怎么样了？")
         title.font = .systemFont(ofSize: 40, weight: .medium)
         title.textColor = NSColor(calibratedRed: 0.98, green: 0.94, blue: 0.86, alpha: 1)
         title.alignment = .center
 
-        let field = window.progressField
-        field.stringValue = progress
-        field.placeholderString = "我今天完成了健身的任务"
-        field.setAccessibilityLabel("今天的 Todo 进度")
-        field.bezelStyle = .roundedBezel
-        field.cell?.usesSingleLineMode = false
-        field.lineBreakMode = .byWordWrapping
-        field.maximumNumberOfLines = 2
-        field.delegate = self
-        field.widthAnchor.constraint(equalToConstant: 320).isActive = true
-        field.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let editor = window.progressEditor
+        let input = editor.makeScrollView()
+        editor.string = progress
+        editor.delegate = self
 
         let button = window.confirmationButton
         button.target = self
@@ -180,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
         button.controlSize = .large
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
 
-        let stack = NSStackView(views: [title, field, button])
+        let stack = NSStackView(views: [title, input, button])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 20
@@ -194,32 +233,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTe
             stack.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: -64),
         ])
         window.contentView = content
-        window.initialFirstResponder = field
+        window.initialFirstResponder = editor
         return window
     }
 
-    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
-        guard let window = sender as? ReminderWindow, client as? NSTextField === window.progressField else { return nil }
-        window.progressEditor.isFieldEditor = true
-        return window.progressEditor
-    }
-
-    func controlTextDidChange(_ notification: Notification) {
-        guard let field = notification.object as? NSTextField else { return }
-        progress = field.stringValue
+    func textDidChange(_ notification: Notification) {
+        guard let editor = notification.object as? ProgressEditor else { return }
+        progress = editor.string
         for window in windows {
-            if window.progressField !== field { window.progressField.stringValue = progress }
+            let otherEditor = window.progressEditor
+            if otherEditor !== editor { otherEditor.string = progress }
+            otherEditor.needsDisplay = true
             window.confirmationButton.isEnabled = canConfirm
         }
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
-        guard !textView.hasMarkedText() else { return false }
-        if command == #selector(NSResponder.insertNewline(_:)) {
-            textView.insertText("\n", replacementRange: textView.selectedRange())
-            return true
-        }
-        return command == #selector(NSResponder.cancelOperation(_:))
+    func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        !textView.hasMarkedText() && command == #selector(NSResponder.cancelOperation(_:))
     }
 
     @objc private func confirm() {
