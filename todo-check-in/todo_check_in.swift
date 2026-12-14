@@ -13,6 +13,43 @@ struct DailyReminder: Codable {
     }
 }
 
+struct CheckInHistory {
+    struct Entry: Codable {
+        let timestamp: Date
+        let text: String
+    }
+
+    let directory = URL.applicationSupportDirectory
+        .appendingPathComponent("Screen Rhythm", isDirectory: true)
+        .appendingPathComponent("Todo Check-in", isDirectory: true)
+        .appendingPathComponent("History", isDirectory: true)
+
+    func save(_ text: String, at timestamp: Date = .now) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let entry = Entry(timestamp: timestamp, text: text)
+        let file = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
+        try encoder.encode(entry).write(to: file, options: .atomic)
+    }
+
+    func entries() throws -> [Entry] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                                               options: .skipsHiddenFiles)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try files.filter { $0.pathExtension == "json" }
+            .map { try decoder.decode(Entry.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.timestamp > $1.timestamp }
+    }
+}
+
 final class ProgressEditor: NSTextView {
     private let inputFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
 
@@ -81,6 +118,7 @@ final class ReminderWindow: NSWindow {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     private let preview = CommandLine.arguments.contains("--preview")
+    private let history = CheckInHistory()
     private let preferences = UserDefaults(suiteName: "com.zhijun.todo_check_in") ?? .standard
     private let reminderKey = "dailyReminder"
     private var reminder: DailyReminder?
@@ -213,13 +251,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
 
         let button = window.confirmationButton
         button.target = self
-        button.action = #selector(confirm)
+        button.action = #selector(confirm(_:))
         button.isEnabled = canConfirm
         button.bezelStyle = .rounded
         button.controlSize = .large
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
 
-        let stack = NSStackView(views: [title, input, button])
+        let historyButton = NSButton(title: "历史记录", target: self, action: #selector(showHistory(_:)))
+        historyButton.bezelStyle = .rounded
+        historyButton.controlSize = .large
+        let actions = NSStackView(views: [button, historyButton])
+        actions.spacing = 12
+
+        let stack = NSStackView(views: [title, input, actions])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 20
@@ -252,8 +296,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         !textView.hasMarkedText() && command == #selector(NSResponder.cancelOperation(_:))
     }
 
-    @objc private func confirm() {
-        guard canConfirm else { return }
+    @objc private func showHistory(_ sender: NSButton) {
+        guard let window = sender.window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Check-in 历史记录"
+        alert.addButton(withTitle: "返回")
+        do {
+            let entries = try history.entries()
+            if entries.isEmpty {
+                alert.informativeText = "还没有记录。确认后，日期、时间和进度会显示在这里。"
+            } else {
+                let formatter = DateFormatter()
+                formatter.dateStyle = .medium
+                formatter.timeStyle = .medium
+                let scrollView = NSTextView.scrollableTextView()
+                scrollView.frame.size = NSSize(width: 460, height: 300)
+                if let textView = scrollView.documentView as? NSTextView {
+                    textView.isEditable = false
+                    textView.font = .systemFont(ofSize: NSFont.systemFontSize)
+                    textView.textContainerInset = NSSize(width: 10, height: 10)
+                    textView.string = entries.map {
+                        "\(formatter.string(from: $0.timestamp))\n\($0.text)"
+                    }.joined(separator: "\n\n")
+                }
+                alert.accessoryView = scrollView
+            }
+        } catch {
+            alert.alertStyle = .warning
+            alert.informativeText = "读取本地记录失败。\(error.localizedDescription)"
+        }
+        alert.beginSheetModal(for: window)
+    }
+
+    @objc private func confirm(_ sender: NSButton) {
+        guard canConfirm, let window = sender.window else { return }
+        if !preview {
+            do {
+                try history.save(progress)
+            } catch {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "保存记录失败"
+                alert.informativeText = "输入内容已保留，可以重试。\(error.localizedDescription)"
+                alert.addButton(withTitle: "返回")
+                alert.beginSheetModal(for: window)
+                return
+            }
+        }
         if scheduledPrompt {
             reminder?.confirmed = true
             saveReminder()
