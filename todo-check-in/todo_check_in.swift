@@ -1,12 +1,17 @@
 import Cocoa
 import Carbon.HIToolbox
+import Darwin
 
 struct DailyReminder: Codable {
-    static let window = (16 * 3600)..<(16 * 3600 + 30 * 60)
+    static let window = (16 * 3600 + 30 * 60)..<(16 * 3600 + 50 * 60)
 
     let day: Int
     let scheduledSecond: Int
     var confirmed = false
+
+    func isCurrent(on day: Int) -> Bool {
+        self.day == day && (confirmed || Self.window.contains(scheduledSecond))
+    }
 
     func isDue(at second: Int) -> Bool {
         !confirmed && Self.window.contains(second) && second >= scheduledSecond
@@ -14,39 +19,93 @@ struct DailyReminder: Codable {
 }
 
 struct CheckInHistory {
-    struct Entry: Codable {
+    private struct LegacyEntry: Decodable {
         let timestamp: Date
         let text: String
     }
 
-    let directory = URL.applicationSupportDirectory
+    private let directory = URL.applicationSupportDirectory
         .appendingPathComponent("Screen Rhythm", isDirectory: true)
         .appendingPathComponent("Todo Check-in", isDirectory: true)
-        .appendingPathComponent("History", isDirectory: true)
 
-    func save(_ text: String, at timestamp: Date = .now) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let entry = Entry(timestamp: timestamp, text: text)
-        let file = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
-        try encoder.encode(entry).write(to: file, options: .atomic)
+    private var file: URL { directory.appendingPathComponent("History.txt") }
+
+    func prepareFile() throws {
+        let files = FileManager.default
+        guard !files.fileExists(atPath: file.path) else { return }
+        try files.createDirectory(at: directory, withIntermediateDirectories: true,
+                                  attributes: [.posixPermissions: 0o700])
+        let imported = try legacyEntries().map { record($0.text, at: $0.timestamp) }
+            .joined(separator: "\n")
+        let staged = directory.appendingPathComponent(".history-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: staged) }
+        try Data(imported.utf8).write(to: staged)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+
+        // Publish the complete migration without replacing a file another process has started using.
+        do {
+            try files.linkItem(at: staged, to: file)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            return
+        }
     }
 
-    func entries() throws -> [Entry] {
+    func save(_ text: String, at timestamp: Date = .now) throws {
+        try prepareFile()
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try lock(handle, operation: LOCK_EX)
+        let offset = try handle.seekToEnd()
+        let separator = offset > 0 ? "\n" : ""
+        do {
+            try handle.write(contentsOf: Data((separator + record(text, at: timestamp)).utf8))
+            try handle.synchronize()
+        } catch {
+            try handle.truncate(atOffset: offset)
+            throw error
+        }
+    }
+
+    func contents() throws -> String {
+        try prepareFile()
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        try lock(handle, operation: LOCK_SH)
+        let data = try handle.readToEnd() ?? Data()
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        return text
+    }
+
+    private func lock(_ handle: FileHandle, operation: Int32) throws {
+        guard flock(handle.fileDescriptor, operation) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
+    private func record(_ text: String, at timestamp: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss XXX"
+        return "[\(formatter.string(from: timestamp))]\n\(text)\n"
+    }
+
+    private func legacyEntries() throws -> [LegacyEntry] {
         let files: [URL]
         do {
-            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
-                                                               options: .skipsHiddenFiles)
+            let legacy = directory.appendingPathComponent("History", isDirectory: true)
+            files = try FileManager.default.contentsOfDirectory(at: legacy, includingPropertiesForKeys: nil,
+                                                                options: .skipsHiddenFiles)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return []
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try files.filter { $0.pathExtension == "json" }
-            .map { try decoder.decode(Entry.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.timestamp > $1.timestamp }
+            .map { try decoder.decode(LegacyEntry.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.timestamp < $1.timestamp }
     }
 }
 
@@ -145,6 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             return
         }
 
+        do {
+            try history.prepareFile()
+        } catch {
+            fputs("Todo Check-in: 无法准备历史文件（\(error.localizedDescription)）\n", stderr)
+        }
         registerHotKey()
         if let data = preferences.data(forKey: reminderKey) {
             reminder = try? JSONDecoder().decode(DailyReminder.self, from: data)
@@ -185,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         guard let year = parts.year, let month = parts.month, let day = parts.day,
               let hour = parts.hour, let minute = parts.minute, let second = parts.second else { return }
         let dayID = year * 10_000 + month * 100 + day
-        if reminder?.day != dayID {
+        if reminder?.isCurrent(on: dayID) != true {
             reminder = DailyReminder(day: dayID, scheduledSecond: .random(in: DailyReminder.window))
             saveReminder()
         }
@@ -301,23 +365,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
         let alert = NSAlert()
         alert.messageText = "Check-in 历史记录"
         alert.addButton(withTitle: "返回")
+        var historyView: NSTextView?
         do {
-            let entries = try history.entries()
-            if entries.isEmpty {
+            let historyText = try history.contents()
+            if historyText.isEmpty {
                 alert.informativeText = "还没有记录。确认后，日期、时间和进度会显示在这里。"
             } else {
-                let formatter = DateFormatter()
-                formatter.dateStyle = .medium
-                formatter.timeStyle = .medium
                 let scrollView = NSTextView.scrollableTextView()
                 scrollView.frame.size = NSSize(width: 460, height: 300)
                 if let textView = scrollView.documentView as? NSTextView {
                     textView.isEditable = false
                     textView.font = .systemFont(ofSize: NSFont.systemFontSize)
                     textView.textContainerInset = NSSize(width: 10, height: 10)
-                    textView.string = entries.map {
-                        "\(formatter.string(from: $0.timestamp))\n\($0.text)"
-                    }.joined(separator: "\n\n")
+                    textView.string = historyText
+                    historyView = textView
                 }
                 alert.accessoryView = scrollView
             }
@@ -326,6 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             alert.informativeText = "读取本地记录失败。\(error.localizedDescription)"
         }
         alert.beginSheetModal(for: window)
+        historyView?.scrollToEndOfDocument(nil)
     }
 
     @objc private func confirm(_ sender: NSButton) {
