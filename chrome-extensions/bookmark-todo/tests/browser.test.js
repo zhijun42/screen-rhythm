@@ -224,6 +224,49 @@ test('dragging an inbox bookmark into a bar folder moves the original bookmark a
   assert.equal((await bookmarkCall('get', first.id))[0].dateAdded, first.dateAdded);
 });
 
+test('dragging folder links above or below a row reorders native bookmarks and keeps the menu open', async () => {
+  const folder = await bookmarkCall('create', { parentId: category.id, title: 'Reorder these bookmarks' });
+  const row = (id) => page.locator(`#bookmark-menu [data-node-id="${id}"]`);
+
+  async function dropAtEdge(source, target, after = false) {
+    const box = await row(target).boundingBox();
+    await row(source).dragTo(row(target), { targetPosition: { x: 16, y: after ? box.height - 4 : 4 } });
+  }
+
+  async function checkOrder(ids) {
+    await page.waitForFunction((expected) => {
+      const entries = document.querySelectorAll('#bookmark-menu:not([hidden]) [data-node-id]');
+      return JSON.stringify([...entries].map((entry) => entry.dataset.nodeId)) === JSON.stringify(expected);
+    }, ids);
+    assert.deepEqual((await bookmarkCall('getChildren', folder.id)).map(({ id }) => id), ids);
+    assert.equal(await page.locator('#bookmark-menu').getAttribute('aria-label'), folder.title);
+  }
+
+  try {
+    const a = await bookmarkCall('create', { parentId: folder.id, title: 'First', url: 'https://reorder.example/first' });
+    const subfolder = await bookmarkCall('create', { parentId: folder.id, title: 'Keep this folder' });
+    const b = await bookmarkCall('create', { parentId: folder.id, title: 'Second', url: 'https://reorder.example/second' });
+    const c = await bookmarkCall('create', { parentId: folder.id, title: 'Third', url: 'https://reorder.example/third' });
+    await page.waitForFunction((id) => document.querySelector(`#bookmark-bar-items [data-node-id="${id}"]`), category.id);
+    await page.locator(`#bookmark-bar-items [data-node-id="${category.id}"]`).focus();
+    await page.keyboard.press('ArrowDown');
+    await row(folder.id).click();
+    await checkOrder([a.id, subfolder.id, b.id, c.id]);
+
+    await dropAtEdge(a.id, c.id, true);
+    await checkOrder([subfolder.id, b.id, c.id, a.id]);
+    await dropAtEdge(a.id, b.id);
+    await checkOrder([subfolder.id, a.id, b.id, c.id]);
+    await dropAtEdge(a.id, subfolder.id);
+    await checkOrder([a.id, subfolder.id, b.id, c.id]);
+    assert.equal((await bookmarkCall('get', a.id))[0].dateAdded, a.dateAdded);
+  } finally {
+    await bookmarkCall('removeTree', folder.id);
+    await page.locator('#inbox-title').click();
+    await waitForIds([second.id, first.id]);
+  }
+});
+
 test('failed drag moves report an error and keep the original pending bookmark intact', async () => {
   await page.evaluate(() => {
     window.originalMove = chrome.bookmarks.move;
@@ -247,7 +290,9 @@ test('drag hover opens folders so a bookmark can be archived directly into a nes
   await source.dispatchEvent('dragstart', { dataTransfer: transfer });
   await page.locator(`#bookmark-bar-items [data-node-id="${category.id}"]`).dispatchEvent('dragover', { dataTransfer: transfer });
   await page.locator('#bookmark-menu').waitFor({ state: 'visible' });
-  await page.locator(`#bookmark-menu [data-node-id="${nested.id}"]`).dispatchEvent('drop', { dataTransfer: transfer });
+  const target = page.locator(`#bookmark-menu [data-node-id="${nested.id}"]`);
+  const box = await target.boundingBox();
+  await target.dispatchEvent('drop', { dataTransfer: transfer, clientY: box.y + box.height / 2 });
   await page.evaluate(() => document.dispatchEvent(new DragEvent('dragend')));
   await waitForIds([second.id]);
   assert.equal((await bookmarkCall('get', first.id))[0].parentId, nested.id);

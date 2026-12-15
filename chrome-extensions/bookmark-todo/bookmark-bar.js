@@ -29,6 +29,7 @@ export function initializeBookmarkBar() {
   let opener;
   let views = [];
   let draggedId;
+  let keepMenuOpen = false;
   let hoverTimer;
   let lastHoverPosition;
   let layoutFrame;
@@ -41,6 +42,7 @@ export function initializeBookmarkBar() {
     if (restoreFocus && opener?.isConnected) opener.focus();
     opener = undefined;
     views = [];
+    keepMenuOpen = false;
   }
 
   function focusMenuItem(index = 0) {
@@ -86,10 +88,18 @@ export function initializeBookmarkBar() {
     menu.style.maxHeight = `${Math.max(100, window.innerHeight - rect.bottom - 16)}px`;
   }
 
+  function folderView(node) {
+    return { id: node.id, title: node.title || '未命名文件夹', nodes: node.children ?? [] };
+  }
+
+  function overflowView() {
+    return { title: '更多书签', nodes: overflowNodes };
+  }
+
   function openFolder(node, button, nested, toggle = false) {
     if (nested) {
       if (views.at(-1)?.id === node.id) return;
-      views.push({ id: node.id, title: node.title || '未命名文件夹', nodes: node.children ?? [] });
+      views.push(folderView(node));
     } else {
       if (opener === button && !menu.hidden) {
         if (toggle) closeMenu();
@@ -98,13 +108,25 @@ export function initializeBookmarkBar() {
       closeMenu();
       opener = button;
       opener.setAttribute('aria-expanded', 'true');
-      views = [{ id: node.id, title: node.title || '未命名文件夹', nodes: node.children ?? [] }];
+      views = [folderView(node)];
     }
     showMenu();
   }
 
   function canDrop(node) {
-    return draggedId && nodeMap.get(draggedId)?.url && !node.unmodifiable;
+    const source = nodeMap.get(draggedId);
+    return source?.url && !source.unmodifiable && source.id !== node.id && !node.unmodifiable;
+  }
+
+  function clearHoverTimer() {
+    clearTimeout(hoverTimer);
+    hoverTimer = undefined;
+  }
+
+  function finishDrag() {
+    draggedId = undefined;
+    clearHoverTimer();
+    document.querySelectorAll('[data-drop-position]').forEach((entry) => delete entry.dataset.dropPosition);
   }
 
   function bindFolderHover(button, node, nested) {
@@ -123,45 +145,63 @@ export function initializeBookmarkBar() {
     }
     button.addEventListener('pointerenter', scheduleHover);
     button.addEventListener('pointermove', scheduleHover);
-    button.addEventListener('pointerleave', () => {
-      clearTimeout(hoverTimer);
-      hoverTimer = undefined;
-    });
+    button.addEventListener('pointerleave', clearHoverTimer);
   }
 
-  function bindDropTarget(button, node, nested) {
-    button.addEventListener('dragover', (event) => {
+  function bindDropTarget(entry, node, inMenu, folder) {
+    function placement(event) {
       if (!canDrop(node)) return;
+      if (!inMenu || !views.at(-1)?.id) return folder ? 'inside' : undefined;
+      const { top, height } = entry.getBoundingClientRect();
+      const fraction = (event.clientY - top) / height;
+      if (folder && fraction >= 0.25 && fraction <= 0.75) return 'inside';
+      return fraction < 0.5 ? 'before' : 'after';
+    }
+
+    entry.addEventListener('dragover', (event) => {
+      const position = placement(event);
+      if (!position) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
-      button.classList.add('drop-target');
-      if (!hoverTimer && views.at(-1)?.id !== node.id) {
+      entry.dataset.dropPosition = position;
+      if (position !== 'inside') clearHoverTimer();
+      else if (!hoverTimer && views.at(-1)?.id !== node.id) {
         hoverTimer = setTimeout(() => {
           hoverTimer = undefined;
-          openFolder(node, button, nested);
+          if (draggedId && entry.isConnected) openFolder(node, entry, inMenu);
         }, 500);
       }
     });
-    button.addEventListener('dragleave', (event) => {
-      if (button.contains(event.relatedTarget)) return;
-      button.classList.remove('drop-target');
-      clearTimeout(hoverTimer);
-      hoverTimer = undefined;
+    entry.addEventListener('dragleave', (event) => {
+      if (entry.contains(event.relatedTarget)) return;
+      delete entry.dataset.dropPosition;
+      clearHoverTimer();
     });
-    button.addEventListener('drop', async (event) => {
-      if (!canDrop(node)) return;
+    entry.addEventListener('drop', async (event) => {
+      const position = placement(event);
+      if (!position) return;
       event.preventDefault();
       event.stopPropagation();
-      clearTimeout(hoverTimer);
-      hoverTimer = undefined;
-      button.classList.remove('drop-target');
       const id = draggedId;
-      draggedId = undefined;
+      finishDrag();
+      errorMessage.hidden = true;
       try {
-        await chrome.bookmarks.move(id, { parentId: node.id });
-        status.textContent = `已归档到 ${node.title || '未命名文件夹'}`;
-        closeMenu();
+        if (position === 'inside') {
+          await chrome.bookmarks.move(id, { parentId: node.id });
+          status.textContent = `已归档到 ${node.title || '未命名文件夹'}`;
+          closeMenu();
+        } else {
+          const [source, target] = await chrome.bookmarks.get([id, node.id]);
+          if (target.parentId !== node.parentId) throw new Error('Drop target changed folders');
+          // Chrome uses the insertion index before removing the dragged bookmark.
+          const index = target.index + Number(position === 'after');
+          if (source.parentId === target.parentId && (index === source.index || index === source.index + 1)) return;
+          keepMenuOpen = !menu.hidden;
+          await chrome.bookmarks.move(id, { parentId: target.parentId, index });
+          status.textContent = '已移动书签';
+        }
       } catch (error) {
+        keepMenuOpen = false;
         console.error('Unable to move bookmark:', error);
         errorMessage.textContent = '移动书签失败，请重试或使用「管理书签」。';
         errorMessage.hidden = false;
@@ -197,7 +237,6 @@ export function initializeBookmarkBar() {
         openFolder(node, entry, inMenu, true);
         if (!menu.hidden) focusMenuItem();
       });
-      bindDropTarget(entry, node, inMenu);
       bindFolderHover(entry, node, inMenu);
     } else {
       const info = describeBookmark(node);
@@ -218,11 +257,13 @@ export function initializeBookmarkBar() {
         image.width = image.height = 16;
         image.alt = '';
         image.hidden = true;
+        image.draggable = false;
         icon.append(image);
         loadFavicon(image, fallback, node.url);
       }
       entry.append(icon, label);
     }
+    if (folder || inMenu) bindDropTarget(entry, node, inMenu, folder);
     return entry;
   }
 
@@ -260,7 +301,7 @@ export function initializeBookmarkBar() {
     closeMenu();
     opener = overflowButton;
     overflowButton.setAttribute('aria-expanded', 'true');
-    views = [{ title: '更多书签', nodes: overflowNodes }];
+    views = [overflowView()];
     showMenu();
   }
 
@@ -278,10 +319,7 @@ export function initializeBookmarkBar() {
     event.dataTransfer.dropEffect = 'move';
     if (!hoverTimer && opener !== overflowButton) hoverTimer = setTimeout(openOverflow, 500);
   });
-  overflowButton.addEventListener('dragleave', () => {
-    clearTimeout(hoverTimer);
-    hoverTimer = undefined;
-  });
+  overflowButton.addEventListener('dragleave', clearHoverTimer);
 
   menu.addEventListener('keydown', (event) => {
     const entries = [...menu.querySelectorAll('[role="menuitem"]:not([aria-disabled="true"])')];
@@ -321,12 +359,7 @@ export function initializeBookmarkBar() {
     draggedId = link.dataset.bookmarkId ?? link.dataset.nodeId;
     event.dataTransfer.setData('text/plain', nodeMap.get(draggedId)?.url ?? '');
     event.dataTransfer.effectAllowed = 'move';
-  });
-  document.addEventListener('dragend', () => {
-    draggedId = undefined;
-    clearTimeout(hoverTimer);
-    hoverTimer = undefined;
-    document.querySelectorAll('.drop-target').forEach((entry) => entry.classList.remove('drop-target'));
+    link.addEventListener('dragend', finishDrag, { once: true });
   });
   new ResizeObserver(scheduleLayout).observe(bar);
   document.fonts.ready.then(scheduleLayout);
@@ -341,6 +374,9 @@ export function initializeBookmarkBar() {
       const updatedSignature = JSON.stringify(bars);
       if (signature === updatedSignature) return;
       signature = updatedSignature;
+      const previousFolders = keepMenuOpen ? views.map((view) => view.id).filter(Boolean) : [];
+      const fromOverflow = opener === overflowButton;
+      const scrollTop = menu.scrollTop;
       closeMenu();
       nodes = bars.flatMap((root) => root.children ?? []);
       nodeMap = new Map();
@@ -353,7 +389,23 @@ export function initializeBookmarkBar() {
       items.replaceChildren(...nodes.map((node) => createEntry(node)));
       bar.hidden = nodes.length === 0;
       errorMessage.hidden = true;
-      scheduleLayout();
+      if (!previousFolders.length) {
+        scheduleLayout();
+        return;
+      }
+      if (layoutFrame) cancelAnimationFrame(layoutFrame);
+      layout();
+      const folders = previousFolders.map((id) => nodeMap.get(id));
+      const anchor = fromOverflow && !overflowButton.hidden
+        ? overflowButton
+        : [...items.children].find((entry) => entry.dataset.nodeId === previousFolders[0]);
+      if (!anchor || anchor.hidden || folders.some((folder) => !folder)) return;
+      opener = anchor;
+      opener.setAttribute('aria-expanded', 'true');
+      views = folders.map(folderView);
+      if (anchor === overflowButton) views.unshift(overflowView());
+      showMenu();
+      menu.scrollTop = scrollTop;
     },
     hide() {
       signature = undefined;

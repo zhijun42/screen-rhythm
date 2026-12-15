@@ -15,6 +15,10 @@
 .bar-menu-heading { padding: 8px 7px 10px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); margin-bottom: 4px; overflow-wrap: anywhere; }
 .bar-menu-back { width: 100%; padding: 7px; border: 0; border-radius: 5px; background: none; color: var(--text); text-align: left; font: inherit; font-size: 12px; cursor: default; }
 .bar-menu-empty { padding: 14px 7px; margin: 0; color: var(--muted); font-size: 12px; }
-.bar-entry.drop-target { outline: 2px solid var(--focus); outline-offset: -2px; background: var(--accent-soft); }
+.bar-entry[data-drop-position="inside"] { outline: 2px solid var(--focus); outline-offset: -2px; background: var(--accent-soft); }
+.bar-entry:is([data-drop-position="before"], [data-drop-position="after"]) { position: relative; }
+.bar-entry[data-drop-position="before"]::before, .bar-entry[data-drop-position="after"]::after { position: absolute; inset-inline: 4px; height: 2px; border-radius: 2px; background: var(--focus); content: ''; pointer-events: none; }
+.bar-entry[data-drop-position="before"]::before { top: 0; }
+.bar-entry[data-drop-position="after"]::after { bottom: 0; }
 .bookmark-bar-error { position: absolute; top: 100%; right: 10px; max-width: calc(100vw - 20px); padding: 10px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; box-shadow: 0 4px 18px #0002; }
 .bar-entry:focus-visible { outline-offset: -2px; }
